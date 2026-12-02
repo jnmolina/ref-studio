@@ -55,6 +55,12 @@ import {
   autoTrackPointForward,
   bakeTrackToDrawElements,
 } from './utils/motionTracker';
+import {
+  BridgeStatus,
+  detectYtBridge,
+  downloadRefStudioBridgeScript,
+  downloadYoutubeViaBridge,
+} from './utils/ytBridge';
 
 const TRACK_COLORS = ['#38bdf8', '#f59e0b', '#f43f5e', '#4ade80', '#c084fc', '#fb7185'];
 
@@ -206,6 +212,13 @@ export function App() {
   const [linkInputText, setLinkInputText] = useState('');
   const [ytStartInput, setYtStartInput] = useState('');
   const [ytEndInput, setYtEndInput] = useState('');
+  const [ytBridge, setYtBridge] = useState<BridgeStatus>({ online: false, baseUrl: '' });
+
+  useEffect(() => {
+    if (showVideoModal) {
+      detectYtBridge().then(setYtBridge);
+    }
+  }, [showVideoModal]);
 
   // NLE Cut Range (FrameLab Studio merge)
   const [inIndex, setInIndex] = useState(0);
@@ -827,27 +840,22 @@ export function App() {
       let pageUrl = trimmed;
       let title = 'Video Study';
 
-      if (isYoutube && !isStaticHost()) {
-        setVideoProgress('Downloading YouTube MP4 via yt-dlp...');
-        const ytRes = await fetch('/api/yt-download', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: trimmed,
-            start: ytStartInput.trim(),
-            end: ytEndInput.trim(),
-          }),
-        });
-        const ytData = await ytRes.json();
-        if (!ytRes.ok || !ytData.ok) {
-          throw new Error(ytData.error || 'YouTube download failed. Make sure yt-dlp is installed.');
+      if (isYoutube) {
+        const status = ytBridge.online ? ytBridge : await detectYtBridge();
+        setYtBridge(status);
+        if (!status.online) {
+          throw new Error(
+            'Local YouTube Bridge not detected. Click "Download refstudio_bridge.py" below and run `python refstudio_bridge.py` (or open RefStudio.exe) to download YouTube clips locally.'
+          );
         }
+        setVideoProgress('Downloading YouTube MP4 via local bridge...');
+        const ytData = await downloadYoutubeViaBridge(status.baseUrl, {
+          url: trimmed,
+          start: ytStartInput.trim(),
+          end: ytEndInput.trim(),
+        });
         sourceVideoUrl = ytData.fileUrl;
         title = ytData.filename || 'YouTube Clip';
-      } else if (isYoutube && isStaticHost()) {
-        throw new Error(
-          'Direct YouTube downloads require the local/desktop RefStudio app (yt-dlp). On the web version, use "Record Browser Tab / Screen" below!'
-        );
       } else {
         setVideoProgress('Resolving video...');
         const resolved = await resolveVideoSource(trimmed);
@@ -1442,12 +1450,55 @@ export function App() {
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>Video Motion Study</h3>
+              <span
+                className="pill"
+                style={{
+                  borderColor: ytBridge.online ? 'rgba(34, 197, 94, 0.5)' : 'rgba(239, 68, 68, 0.45)',
+                  color: ytBridge.online ? '#4ade80' : '#fca5a5',
+                }}
+              >
+                {ytBridge.online ? 'Local YouTube Bridge: Connected' : 'YouTube Bridge: Offline'}
+              </span>
             </div>
             <p className="modal-desc">
-              Paste a <strong>YouTube / Shorts URL</strong> (downloaded via <code>yt-dlp</code> on
-              desktop/local), a direct video URL (<code>.mp4</code>/<code>.webm</code>), or choose a
-              local video file to slice &amp; motion-track frame-by-frame.
+              Paste a <strong>YouTube / Shorts URL</strong> to download locally via{' '}
+              <code>refstudio_bridge.py</code> (or <code>RefStudio.exe</code>), a direct{' '}
+              <code>.mp4</code>/<code>.webm</code> URL, or choose a local video file.
             </p>
+            {!ytBridge.online && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  background: 'var(--bg-root)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  padding: '6px 10px',
+                }}
+              >
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  Run <code>python refstudio_bridge.py</code> to enable YouTube downloads on the web:
+                </span>
+                <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="pill active"
+                    onClick={downloadRefStudioBridgeScript}
+                  >
+                    ⬇ Download Bridge
+                  </button>
+                  <button
+                    type="button"
+                    className="pill"
+                    onClick={() => detectYtBridge().then(setYtBridge)}
+                  >
+                    Recheck
+                  </button>
+                </div>
+              </div>
+            )}
             <label className="field-label">
               YouTube or Video URL
               <input
