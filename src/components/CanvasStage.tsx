@@ -233,13 +233,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    if (activeTool === 'track' && stageRef.current) {
-      const w = Math.max(1, stageRef.current.clientWidth);
-      const h = Math.max(1, stageRef.current.clientHeight);
-      onPlaceTrackPoint({
-        x: Math.max(0, Math.min(1, pt.x / w)),
-        y: Math.max(0, Math.min(1, pt.y / h)),
-      });
+    if (activeTool === 'track') {
+      if (stageRef.current) {
+        const w = Math.max(1, stageRef.current.clientWidth);
+        const h = Math.max(1, stageRef.current.clientHeight);
+        onPlaceTrackPoint({
+          x: Math.max(0, Math.min(1, pt.x / w)),
+          y: Math.max(0, Math.min(1, pt.y / h)),
+        });
+      }
       return;
     }
 
