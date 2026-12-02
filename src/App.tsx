@@ -34,6 +34,7 @@ import {
 import { extractGifFrames } from './utils/gifExtractor';
 import {
   extractVideoFrames,
+  parseTimestampToSeconds,
   resolveVideoSource,
   ScreenRecorderHandle,
   startScreenCapture,
@@ -840,6 +841,7 @@ export function App() {
       let pageUrl = trimmed;
       let title = 'Video Study';
 
+      let sectionApplied = false;
       if (isYoutube) {
         const status = ytBridge.online ? ytBridge : await detectYtBridge();
         setYtBridge(status);
@@ -856,6 +858,7 @@ export function App() {
         });
         sourceVideoUrl = ytData.fileUrl;
         title = ytData.filename || 'YouTube Clip';
+        sectionApplied = Boolean(ytData.sectionApplied);
       } else {
         setVideoProgress('Resolving video...');
         const resolved = await resolveVideoSource(trimmed);
@@ -868,6 +871,8 @@ export function App() {
       const frames = await extractVideoFrames(sourceVideoUrl, title, pageUrl, {
         fps: videoFps,
         maxFrames: videoMaxFrames,
+        startSec: sectionApplied ? undefined : parseTimestampToSeconds(ytStartInput),
+        endSec: sectionApplied ? undefined : parseTimestampToSeconds(ytEndInput),
         onProgress: (done, total) => setVideoProgress(`Frame ${done}/${total}`),
       });
       if (frames.length === 0) throw new Error('No frames extracted from video.');

@@ -4,7 +4,20 @@ import { isStaticHost } from './clientSearch';
 export interface VideoExtractOptions {
   fps?: number;
   maxFrames?: number;
+  startSec?: number;
+  endSec?: number;
   onProgress?: (done: number, total: number) => void;
+}
+
+export function parseTimestampToSeconds(raw: string): number | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+  const parts = s.split(':').map((p) => Number(p));
+  if (parts.some((n) => Number.isNaN(n) || n < 0)) return undefined;
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return undefined;
 }
 
 export async function resolveVideoSource(rawUrl: string): Promise<{
@@ -98,10 +111,17 @@ export async function extractVideoFrames(
     throw new Error('Video has invalid duration or dimensions.');
   }
 
-  // Compute sample timestamps (evenly spread across duration if total exceeds maxFrames)
-  const rawCount = Math.max(1, Math.floor(duration * fps));
+  // Compute sample timestamps within optional [startSec, endSec] range
+  const rangeStart = Math.max(0, Math.min(duration - 0.05, options.startSec ?? 0));
+  const rangeEnd =
+    options.endSec !== undefined && options.endSec > rangeStart
+      ? Math.min(duration, options.endSec)
+      : duration;
+  const span = Math.max(0.1, rangeEnd - rangeStart);
+
+  const rawCount = Math.max(1, Math.floor(span * fps));
   const totalFrames = Math.min(maxFrames, rawCount);
-  const step = totalFrames > 1 ? duration / totalFrames : 0;
+  const step = totalFrames > 1 ? span / totalFrames : 0;
 
   const canvas = document.createElement('canvas');
   canvas.width = video.videoWidth;
@@ -113,7 +133,7 @@ export async function extractVideoFrames(
   const batchId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
   for (let i = 0; i < totalFrames; i++) {
-    const t = Math.min(duration - 0.02, i * step);
+    const t = Math.min(rangeEnd - 0.02, rangeStart + i * step);
     await new Promise<void>((resolve, reject) => {
       const onSeeked = () => {
         video.removeEventListener('seeked', onSeeked);

@@ -1128,17 +1128,20 @@ app.post('/api/yt-download', async (req, res) => {
   const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const outTemplate = path.join(YT_TEMP_DIR, `clip_${stamp}.%(ext)s`);
 
-  // Progressive MP4 works even without ffmpeg; fallback to best if needed
+  const hasFfmpeg = (await runProcess('ffmpeg', ['-version'])).code === 0;
+  const formatSpec =
+    'bestvideo[ext=mp4][vcodec^=avc1][height<=720]/bestvideo[ext=mp4][height<=1080]/best[ext=mp4]/bestvideo/best';
+
   const args = [
     '-m',
     'yt_dlp',
     '--no-playlist',
     '-f',
-    'best[ext=mp4][height<=1080]/best[ext=mp4]/best',
+    formatSpec,
     '-o',
     outTemplate,
   ];
-  if (start || end) {
+  if (hasFfmpeg && (start || end)) {
     args.push('--download-sections', `*${start || '00:00'}-${end || 'inf'}`);
   }
   args.push(url);
@@ -1160,6 +1163,7 @@ app.post('/api/yt-download', async (req, res) => {
   return res.json({
     ok: true,
     filename,
+    sectionApplied: Boolean(hasFfmpeg && (start || end)),
     fileUrl: `/api/yt-file/${encodeURIComponent(filename)}`,
   });
 });

@@ -55,7 +55,7 @@ export async function detectYtBridge(): Promise<BridgeStatus> {
 export async function downloadYoutubeViaBridge(
   baseUrl: string,
   payload: { url: string; start?: string; end?: string }
-): Promise<{ fileUrl: string; filename: string }> {
+): Promise<{ fileUrl: string; filename: string; sectionApplied?: boolean }> {
   const res = await fetch(`${baseUrl}/api/yt-download`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -66,7 +66,11 @@ export async function downloadYoutubeViaBridge(
     throw new Error(data.error || 'YouTube download failed.');
   }
   const fileUrl = data.fileUrl.startsWith('http') ? data.fileUrl : `${baseUrl}${data.fileUrl}`;
-  return { fileUrl, filename: data.filename || 'youtube_clip.mp4' };
+  return {
+    fileUrl,
+    filename: data.filename || 'youtube_clip.mp4',
+    sectionApplied: Boolean(data.sectionApplied),
+  };
 }
 
 /**
@@ -130,16 +134,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return
 
                 ensure_yt_dlp()
+                import shutil
+                has_ffmpeg = shutil.which("ffmpeg") is not None
                 stamp = int(time.time())
                 out = os.path.join(CLIPS_DIR, f"clip_{stamp}.%(ext)s")
+                fmt = "bestvideo[ext=mp4][vcodec^=avc1][height<=720]/bestvideo[ext=mp4][height<=1080]/best[ext=mp4]/bestvideo/best"
                 cmd = [
                     sys.executable, "-m", "yt_dlp",
                     "--no-playlist",
-                    "-f", "best[ext=mp4][height<=1080]/best[ext=mp4]/best",
+                    "-f", fmt,
                     "-o", out,
                 ]
-                if start or end:
+                section_applied = False
+                if has_ffmpeg and (start or end):
                     cmd += ["--download-sections", f"*{start or '00:00'}-{end or 'inf'}"]
+                    section_applied = True
                 cmd.append(url)
 
                 print("Downloading:", url, flush=True)
@@ -154,7 +163,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return
                 fn = os.path.basename(matches[0])
                 print("Saved locally:", os.path.join(CLIPS_DIR, fn), flush=True)
-                self._json(200, {"ok": True, "fileUrl": "/refstudio_clips/" + fn, "filename": fn})
+                self._json(200, {"ok": True, "fileUrl": "/refstudio_clips/" + fn, "filename": fn, "sectionApplied": section_applied})
             except Exception as e:
                 self._json(500, {"ok": False, "error": str(e)})
             return
