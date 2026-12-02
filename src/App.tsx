@@ -6,6 +6,7 @@ import {
   GifMode,
   GoldenSite,
   GridSettings,
+  MotionTrack,
   MoveTarget,
   OnionSkinSettings,
   Point,
@@ -45,6 +46,17 @@ import {
   isStaticHost,
   shuffleArray,
 } from './utils/clientSearch';
+import {
+  exportClipAsGif,
+  exportClipAsVideo,
+  exportContactSheetPng,
+} from './utils/gifEncoder';
+import {
+  autoTrackPointForward,
+  bakeTrackToDrawElements,
+} from './utils/motionTracker';
+
+const TRACK_COLORS = ['#38bdf8', '#f59e0b', '#f43f5e', '#4ade80', '#c084fc', '#fb7185'];
 
 const DEFAULT_TRANSFORM: TransformSettings = {
   zoom: 1,
@@ -192,6 +204,32 @@ export function App() {
   const [showInspector, setShowInspector] = useState(true);
   const [showLinkModal, setShowLinkModal] = useState(false);
   const [linkInputText, setLinkInputText] = useState('');
+  const [ytStartInput, setYtStartInput] = useState('');
+  const [ytEndInput, setYtEndInput] = useState('');
+
+  // NLE Cut Range (FrameLab Studio merge)
+  const [inIndex, setInIndex] = useState(0);
+  const [outIndex, setOutIndex] = useState(0);
+  const [loopCut, setLoopCut] = useState(true);
+  const [clipExportFps, setClipExportFps] = useState(12);
+  const [clipExportProgress, setClipExportProgress] = useState<string | null>(null);
+
+  // Motion Tracker (Kinovea / OpenCap-style)
+  const [tracks, setTracks] = useState<MotionTrack[]>([]);
+  const [activeTrackId, setActiveTrackId] = useState<string | null>(null);
+  const [trackVelocityColor, setTrackVelocityColor] = useState(true);
+  const [trackProgress, setTrackProgress] = useState<string | null>(null);
+
+  // Keep IN/OUT range valid whenever images change
+  useEffect(() => {
+    if (images.length === 0) {
+      setInIndex(0);
+      setOutIndex(0);
+    } else {
+      setInIndex((prev) => Math.min(prev, images.length - 1));
+      setOutIndex((prev) => (prev === 0 || prev >= images.length ? images.length - 1 : prev));
+    }
+  }, [images.length]);
 
   useEffect(() => {
     try {
@@ -485,20 +523,25 @@ export function App() {
     return () => clearInterval(timer);
   }, [isPlaying, images.length, intervalSec]);
 
-  // High-speed motion study loop (8 / 12 / 24 fps)
+  // High-speed motion study loop (8 / 12 / 24 fps) — respects NLE IN/OUT cut range
   useEffect(() => {
     if (!motionFps || images.length <= 1) return;
+    const minIdx = loopCut ? Math.max(0, Math.min(inIndex, images.length - 1)) : 0;
+    const maxIdx = loopCut ? Math.max(minIdx, Math.min(outIndex, images.length - 1)) : images.length - 1;
+
     const timer = setInterval(() => {
       setCurrentIndex((idx) => {
         if (extremesOnly && extremeIndices.length > 0) {
-          const nextExt = extremeIndices.find((i) => i > idx);
-          return nextExt !== undefined ? nextExt : extremeIndices[0];
+          const inRangeExt = extremeIndices.filter((i) => i >= minIdx && i <= maxIdx);
+          const pool = inRangeExt.length > 0 ? inRangeExt : extremeIndices;
+          const nextExt = pool.find((i) => i > idx);
+          return nextExt !== undefined ? nextExt : pool[0];
         }
-        return (idx + 1) % images.length;
+        return idx >= maxIdx || idx < minIdx ? minIdx : idx + 1;
       });
     }, Math.round(1000 / motionFps));
     return () => clearInterval(timer);
-  }, [motionFps, images.length, extremesOnly, extremeIndices]);
+  }, [motionFps, images.length, extremesOnly, extremeIndices, loopCut, inIndex, outIndex]);
 
   const handleIntervalChange = (sec: number) => {
     setIntervalSec(sec);
@@ -558,6 +601,12 @@ export function App() {
       } else if (e.key === ']') {
         e.preventDefault();
         flipExtreme(1);
+      } else if (e.key.toLowerCase() === 'i') {
+        setInIndex(Math.min(currentIndex, Math.max(0, outIndex)));
+      } else if (e.key.toLowerCase() === 'o') {
+        setOutIndex(Math.max(currentIndex, Math.min(Math.max(0, images.length - 1), inIndex)));
+      } else if (e.key.toLowerCase() === 't') {
+        setActiveTool('track');
       } else if (e.key.toLowerCase() === 'v') setActiveTool('pan');
       else if (e.key.toLowerCase() === 'b') setActiveTool('pen');
       else if (e.key.toLowerCase() === 'e') setActiveTool('eraser');
@@ -773,10 +822,42 @@ export function App() {
     if (!trimmed || videoProgress) return;
     setVideoError(null);
     try {
-      setVideoProgress('Resolving video...');
-      const { proxiedUrl, pageUrl, title } = await resolveVideoSource(trimmed);
+      const isYoutube = /^https?:\/\/(www\.|m\.)?(youtube\.com\/|youtu\.be\/)/i.test(trimmed);
+      let sourceVideoUrl = '';
+      let pageUrl = trimmed;
+      let title = 'Video Study';
+
+      if (isYoutube && !isStaticHost()) {
+        setVideoProgress('Downloading YouTube MP4 via yt-dlp...');
+        const ytRes = await fetch('/api/yt-download', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: trimmed,
+            start: ytStartInput.trim(),
+            end: ytEndInput.trim(),
+          }),
+        });
+        const ytData = await ytRes.json();
+        if (!ytRes.ok || !ytData.ok) {
+          throw new Error(ytData.error || 'YouTube download failed. Make sure yt-dlp is installed.');
+        }
+        sourceVideoUrl = ytData.fileUrl;
+        title = ytData.filename || 'YouTube Clip';
+      } else if (isYoutube && isStaticHost()) {
+        throw new Error(
+          'Direct YouTube downloads require the local/desktop RefStudio app (yt-dlp). On the web version, use "Record Browser Tab / Screen" below!'
+        );
+      } else {
+        setVideoProgress('Resolving video...');
+        const resolved = await resolveVideoSource(trimmed);
+        sourceVideoUrl = resolved.proxiedUrl;
+        pageUrl = resolved.pageUrl;
+        title = resolved.title;
+      }
+
       setVideoProgress('Extracting frames...');
-      const frames = await extractVideoFrames(proxiedUrl, title, pageUrl, {
+      const frames = await extractVideoFrames(sourceVideoUrl, title, pageUrl, {
         fps: videoFps,
         maxFrames: videoMaxFrames,
         onProgress: (done, total) => setVideoProgress(`Frame ${done}/${total}`),
@@ -787,6 +868,187 @@ export function App() {
       setVideoError(err?.message || 'Failed to extract video frames.');
     } finally {
       setVideoProgress(null);
+    }
+  };
+
+  // NLE Cut & Motion Tracker handlers
+  const clampedIn = images.length > 0 ? Math.max(0, Math.min(inIndex, images.length - 1)) : 0;
+  const clampedOut =
+    images.length > 0 ? Math.max(clampedIn, Math.min(outIndex, images.length - 1)) : 0;
+  const cutFrames = images.slice(clampedIn, clampedOut + 1);
+
+  const handleSetInAtPlayhead = () => {
+    const nextIn = Math.min(currentIndex, clampedOut);
+    setInIndex(nextIn);
+  };
+
+  const handleSetOutAtPlayhead = () => {
+    const nextOut = Math.max(currentIndex, clampedIn);
+    setOutIndex(nextOut);
+  };
+
+  const handleResetCut = () => {
+    setInIndex(0);
+    setOutIndex(Math.max(0, images.length - 1));
+  };
+
+  const handleSliceToCut = () => {
+    if (cutFrames.length === 0) return;
+    setMotionFps(null);
+    setIsPlaying(false);
+    setImages(cutFrames);
+    setCurrentIndex(0);
+    setInIndex(0);
+    setOutIndex(Math.max(0, cutFrames.length - 1));
+  };
+
+  const handleAddTrack = () => {
+    const idx = tracks.length;
+    const newTrack: MotionTrack = {
+      id: `trk-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: `Point ${idx + 1}`,
+      color: TRACK_COLORS[idx % TRACK_COLORS.length],
+      points: {},
+      visible: true,
+    };
+    setTracks((prev) => [...prev, newTrack]);
+    setActiveTrackId(newTrack.id);
+    setActiveTool('track');
+  };
+
+  const handlePlaceTrackPoint = (ptNorm: Point) => {
+    if (!currentImage) return;
+    if (!activeTrackId || !tracks.some((t) => t.id === activeTrackId)) {
+      const newTrack: MotionTrack = {
+        id: `trk-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        name: `Point ${tracks.length + 1}`,
+        color: TRACK_COLORS[tracks.length % TRACK_COLORS.length],
+        points: { [currentImage.id]: ptNorm },
+        visible: true,
+      };
+      setTracks((prev) => [...prev, newTrack]);
+      setActiveTrackId(newTrack.id);
+      return;
+    }
+
+    setTracks((prev) =>
+      prev.map((t) =>
+        t.id === activeTrackId
+          ? { ...t, points: { ...t.points, [currentImage.id]: ptNorm } }
+          : t
+      )
+    );
+  };
+
+  const handleAutoTrackForward = async () => {
+    if (!currentImage || !activeTrackId || trackProgress) return;
+    const active = tracks.find((t) => t.id === activeTrackId);
+    const startPt = active?.points[currentImage.id];
+    if (!active || !startPt) {
+      setSearchError('Click a point on the current frame first before running Auto-Track.');
+      return;
+    }
+
+    try {
+      setIsPlaying(false);
+      setMotionFps(null);
+      setTrackProgress('Tracking...');
+      const endTarget = Math.max(currentIndex, clampedOut);
+      const trackedPts = await autoTrackPointForward(
+        images,
+        currentIndex,
+        endTarget,
+        startPt,
+        (done, total) => setTrackProgress(`Track ${done}/${total}`)
+      );
+      setTracks((prev) =>
+        prev.map((t) =>
+          t.id === activeTrackId ? { ...t, points: { ...t.points, ...trackedPts } } : t
+        )
+      );
+    } catch (err: any) {
+      setSearchError(err?.message || 'Auto-tracking failed.');
+    } finally {
+      setTrackProgress(null);
+    }
+  };
+
+  const handleBakeTrackToDrawover = () => {
+    if (!activeTrackId || !stageRef.current) return;
+    const active = tracks.find((t) => t.id === activeTrackId);
+    if (!active) return;
+
+    const w = stageRef.current.clientWidth || 960;
+    const h = stageRef.current.clientHeight || 540;
+    const baked = bakeTrackToDrawElements(active, cutFrames, w, h, true);
+    if (baked.length === 0) return;
+
+    // Bake into every frame in the cut (or current frame) so the arc is part of the drawing layer
+    setDrawingsByFrame((prev) => {
+      const next = { ...prev };
+      for (const f of cutFrames) {
+        next[f.id] = [...(next[f.id] || []), ...baked];
+      }
+      return next;
+    });
+  };
+
+  const handleExportAnimatedGif = async () => {
+    if (cutFrames.length === 0 || clipExportProgress) return;
+    try {
+      setClipExportProgress('Preparing GIF...');
+      await exportClipAsGif({
+        frames: cutFrames,
+        drawingsByFrame,
+        tracks,
+        stageWidth: stageRef.current?.clientWidth || 960,
+        stageHeight: stageRef.current?.clientHeight || 540,
+        fps: clipExportFps,
+        width: 480,
+        burnFrameNumbers: true,
+        includeOverlays: true,
+        bwMode,
+        onProgress: (label) => setClipExportProgress(label),
+      });
+    } catch (err: any) {
+      setSearchError(err?.message || 'GIF export failed.');
+    } finally {
+      setClipExportProgress(null);
+    }
+  };
+
+  const handleExportVideoCut = async () => {
+    if (cutFrames.length === 0 || clipExportProgress) return;
+    try {
+      setClipExportProgress('Recording video cut...');
+      await exportClipAsVideo({
+        frames: cutFrames,
+        drawingsByFrame,
+        tracks,
+        stageWidth: stageRef.current?.clientWidth || 960,
+        stageHeight: stageRef.current?.clientHeight || 540,
+        fps: clipExportFps,
+        burnFrameNumbers: true,
+        includeOverlays: true,
+        bwMode,
+        onProgress: (label) => setClipExportProgress(label),
+      });
+    } catch (err: any) {
+      setSearchError(err?.message || 'Video cut export failed.');
+    } finally {
+      setClipExportProgress(null);
+    }
+  };
+
+  const handleExportContactSheet = async () => {
+    if (cutFrames.length === 0 || clipExportProgress) return;
+    try {
+      setClipExportProgress('Building contact sheet...');
+      await exportContactSheetPng(cutFrames, (label) => setClipExportProgress(label));
+    } catch (err: any) {
+      setSearchError(err?.message || 'Contact sheet export failed.');
+    } finally {
+      setClipExportProgress(null);
     }
   };
 
@@ -973,6 +1235,11 @@ export function App() {
             isLiked={Boolean(currentImage && likedUrls[currentImage.url])}
             onThumbsUp={handleThumbsUp}
             onThumbsDown={handleThumbsDown}
+            allFrames={images}
+            tracks={tracks}
+            activeTrackId={activeTrackId}
+            trackVelocityColor={trackVelocityColor}
+            onPlaceTrackPoint={handlePlaceTrackPoint}
           />
 
           <ArchiveDrawer
@@ -1015,6 +1282,41 @@ export function App() {
             crop={crop}
             onCropChange={setCrop}
             onResetCrop={() => setCrop(DEFAULT_CROP)}
+            tracks={tracks}
+            activeTrackId={activeTrackId}
+            onSelectTrack={(id) => {
+              setActiveTrackId(id);
+              setActiveTool('track');
+            }}
+            onAddTrack={handleAddTrack}
+            onDeleteTrack={(id) => {
+              setTracks((prev) => prev.filter((t) => t.id !== id));
+              if (activeTrackId === id) setActiveTrackId(null);
+            }}
+            onToggleTrackVisible={(id) =>
+              setTracks((prev) =>
+                prev.map((t) => (t.id === id ? { ...t, visible: !t.visible } : t))
+              )
+            }
+            trackVelocityColor={trackVelocityColor}
+            onToggleTrackVelocityColor={() => setTrackVelocityColor((v) => !v)}
+            onAutoTrackForward={handleAutoTrackForward}
+            onBakeTrackToDrawover={handleBakeTrackToDrawover}
+            trackProgress={trackProgress}
+            canAutoTrack={Boolean(
+              currentImage &&
+                activeTrackId &&
+                tracks.find((t) => t.id === activeTrackId)?.points[currentImage.id] &&
+                currentIndex < clampedOut
+            )}
+            hasFrames={cutFrames.length > 0}
+            cutFrameCount={cutFrames.length}
+            clipExportFps={clipExportFps}
+            onClipExportFpsChange={setClipExportFps}
+            clipExportProgress={clipExportProgress}
+            onExportAnimatedGif={handleExportAnimatedGif}
+            onExportVideoCut={handleExportVideoCut}
+            onExportContactSheet={handleExportContactSheet}
           />
         )}
       </div>
@@ -1027,6 +1329,7 @@ export function App() {
           goToIndex(idx);
         }}
         drawingsByFrame={drawingsByFrame}
+        tracks={tracks}
         motionFps={motionFps}
         onMotionFpsChange={(fps) => {
           if (fps) setIsPlaying(false);
@@ -1040,6 +1343,14 @@ export function App() {
         onToggleExtremesOnly={() => setExtremesOnly((e) => !e)}
         onFlipExtreme={flipExtreme}
         onStepFrame={stepFrame}
+        inIndex={clampedIn}
+        outIndex={clampedOut}
+        loopCut={loopCut}
+        onSetInAtPlayhead={handleSetInAtPlayhead}
+        onSetOutAtPlayhead={handleSetOutAtPlayhead}
+        onResetCut={handleResetCut}
+        onToggleLoopCut={() => setLoopCut((l) => !l)}
+        onSliceToCut={handleSliceToCut}
       />
 
       {showLinkModal && (
@@ -1133,19 +1444,43 @@ export function App() {
               <h3>Video Motion Study</h3>
             </div>
             <p className="modal-desc">
-              Paste a direct video URL (<code>.mp4</code>, <code>.webm</code>, <code>.mov</code>) or
-              pick a local video file to unpack frames onto the timeline in memory (zero storage).
+              Paste a <strong>YouTube / Shorts URL</strong> (downloaded via <code>yt-dlp</code> on
+              desktop/local), a direct video URL (<code>.mp4</code>/<code>.webm</code>), or choose a
+              local video file to slice &amp; motion-track frame-by-frame.
             </p>
             <label className="field-label">
-              Video URL
+              YouTube or Video URL
               <input
                 type="url"
                 value={videoUrlInput}
                 onChange={(e) => setVideoUrlInput(e.target.value)}
-                placeholder="https://example.com/motion-reference.mp4"
+                placeholder="https://www.youtube.com/watch?v=... or https://example.com/clip.mp4"
                 className="modal-input"
               />
             </label>
+
+            <div className="btn-grid-2">
+              <label className="field-label">
+                Optional Start (YouTube)
+                <input
+                  type="text"
+                  value={ytStartInput}
+                  onChange={(e) => setYtStartInput(e.target.value)}
+                  placeholder="00:00"
+                  className="modal-input"
+                />
+              </label>
+              <label className="field-label">
+                Optional End (YouTube)
+                <input
+                  type="text"
+                  value={ytEndInput}
+                  onChange={(e) => setYtEndInput(e.target.value)}
+                  placeholder="00:15"
+                  className="modal-input"
+                />
+              </label>
+            </div>
 
             <div className="btn-grid-2">
               <label className="field-label">

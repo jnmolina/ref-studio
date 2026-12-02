@@ -3,7 +3,7 @@ import cors from 'cors';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { exec } from 'child_process';
+import { exec, spawn } from 'child_process';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 
@@ -1065,6 +1065,106 @@ app.get('/api/video-proxy', async (req, res) => {
   } catch {
     return res.status(502).send('Failed to stream video');
   }
+});
+
+/**
+ * YouTube / Video Downloader Bridge (FrameLab Studio merge)
+ * Uses local `python -m yt_dlp` into a temporary OS folder (auto-cleaned).
+ */
+const YT_TEMP_DIR = path.join(os.tmpdir(), 'refstudio-yt-clips');
+if (!fs.existsSync(YT_TEMP_DIR)) {
+  fs.mkdirSync(YT_TEMP_DIR, { recursive: true });
+}
+
+function runProcess(cmd, args) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.on('data', (d) => (stdout += d.toString()));
+    child.stderr?.on('data', (d) => (stderr += d.toString()));
+    child.on('error', (err) => resolve({ code: 1, stdout, stderr: err.message }));
+    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
+  });
+}
+
+app.get('/api/yt-status', async (_req, res) => {
+  const check = await runProcess('python', ['-m', 'yt_dlp', '--version']);
+  return res.json({
+    ok: check.code === 0,
+    version: check.stdout.trim() || null,
+  });
+});
+
+app.post('/api/yt-download', async (req, res) => {
+  const url = String(req.body?.url || '').trim();
+  const start = String(req.body?.start || '').trim();
+  const end = String(req.body?.end || '').trim();
+
+  if (!url || !/^https?:\/\//i.test(url)) {
+    return res.status(400).json({ ok: false, error: 'Please enter a valid video URL.' });
+  }
+
+  // Clean up clips older than 2 hours
+  try {
+    const now = Date.now();
+    for (const f of fs.readdirSync(YT_TEMP_DIR)) {
+      const fp = path.join(YT_TEMP_DIR, f);
+      const st = fs.statSync(fp);
+      if (now - st.mtimeMs > 2 * 60 * 60 * 1000) fs.unlinkSync(fp);
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+
+  const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const outTemplate = path.join(YT_TEMP_DIR, `clip_${stamp}.%(ext)s`);
+
+  // Progressive MP4 works even without ffmpeg; fallback to best if needed
+  const args = [
+    '-m',
+    'yt_dlp',
+    '--no-playlist',
+    '-f',
+    'best[ext=mp4][height<=1080]/best[ext=mp4]/best',
+    '-o',
+    outTemplate,
+  ];
+  if (start || end) {
+    args.push('--download-sections', `*${start || '00:00'}-${end || 'inf'}`);
+  }
+  args.push(url);
+
+  const result = await runProcess('python', args);
+  if (result.code !== 0) {
+    return res.status(500).json({
+      ok: false,
+      error: (result.stderr || result.stdout || 'yt-dlp download failed').slice(-500),
+    });
+  }
+
+  const files = fs.readdirSync(YT_TEMP_DIR).filter((f) => f.startsWith(`clip_${stamp}.`));
+  if (files.length === 0) {
+    return res.status(500).json({ ok: false, error: 'Downloaded file was not found.' });
+  }
+
+  const filename = files[0];
+  return res.json({
+    ok: true,
+    filename,
+    fileUrl: `/api/yt-file/${encodeURIComponent(filename)}`,
+  });
+});
+
+app.get('/api/yt-file/:filename', (req, res) => {
+  const safeName = path.basename(String(req.params.filename || ''));
+  const filePath = path.join(YT_TEMP_DIR, safeName);
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).send('Clip not found');
+  }
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  return res.sendFile(filePath);
 });
 
 // Serve built frontend in production (when dist/ exists)

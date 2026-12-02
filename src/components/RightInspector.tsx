@@ -2,14 +2,28 @@ import React from 'react';
 import {
   Grid,
   Eye,
+  EyeOff,
   Contrast,
   Layers,
   FlipHorizontal,
   FlipVertical,
   RotateCcw,
   Maximize2,
+  Crosshair,
+  Plus,
+  Trash2,
+  Sparkles,
+  Film,
+  Download,
 } from 'lucide-react';
-import { CropRect, GridSettings, MoveTarget, OnionSkinSettings, TransformSettings } from '../types';
+import {
+  CropRect,
+  GridSettings,
+  MotionTrack,
+  MoveTarget,
+  OnionSkinSettings,
+  TransformSettings,
+} from '../types';
 
 interface RightInspectorProps {
   imageOpacity: number;
@@ -32,6 +46,28 @@ interface RightInspectorProps {
   crop: CropRect;
   onCropChange: (c: CropRect) => void;
   onResetCrop: () => void;
+  // Motion Tracker (Kinovea-style)
+  tracks: MotionTrack[];
+  activeTrackId: string | null;
+  onSelectTrack: (id: string) => void;
+  onAddTrack: () => void;
+  onDeleteTrack: (id: string) => void;
+  onToggleTrackVisible: (id: string) => void;
+  trackVelocityColor: boolean;
+  onToggleTrackVelocityColor: () => void;
+  onAutoTrackForward: () => void;
+  onBakeTrackToDrawover: () => void;
+  trackProgress: string | null;
+  canAutoTrack: boolean;
+  // NLE Clip Export (FrameLab merge)
+  hasFrames: boolean;
+  cutFrameCount: number;
+  clipExportFps: number;
+  onClipExportFpsChange: (fps: number) => void;
+  clipExportProgress: string | null;
+  onExportAnimatedGif: () => void;
+  onExportVideoCut: () => void;
+  onExportContactSheet: () => void;
 }
 
 export const RightInspector: React.FC<RightInspectorProps> = ({
@@ -55,9 +91,185 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   crop,
   onCropChange,
   onResetCrop,
+  tracks,
+  activeTrackId,
+  onSelectTrack,
+  onAddTrack,
+  onDeleteTrack,
+  onToggleTrackVisible,
+  trackVelocityColor,
+  onToggleTrackVelocityColor,
+  onAutoTrackForward,
+  onBakeTrackToDrawover,
+  trackProgress,
+  canAutoTrack,
+  hasFrames,
+  cutFrameCount,
+  clipExportFps,
+  onClipExportFpsChange,
+  clipExportProgress,
+  onExportAnimatedGif,
+  onExportVideoCut,
+  onExportContactSheet,
 }) => {
+  const activeTrack = tracks.find((t) => t.id === activeTrackId) || null;
+  const activePointCount = activeTrack ? Object.keys(activeTrack.points).length : 0;
+
   return (
     <aside className="inspector">
+      {/* Motion Tracker (Kinovea / OpenCap-style) */}
+      <section className="panel-section">
+        <div className="section-title">
+          <Crosshair size={14} color="#38bdf8" />
+          <span>Motion Tracker</span>
+          <button
+            className="pill active ml-auto"
+            onClick={onAddTrack}
+            title="Create a new tracked point & activate Track tool (T)"
+          >
+            <Plus size={10} style={{ marginRight: 2 }} />
+            Track
+          </button>
+        </div>
+
+        {tracks.length === 0 ? (
+          <p style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+            Click <strong>+ Track</strong> (or press <code>T</code>), click a moving joint/point on
+            the frame, then run <strong>Auto-Track</strong> or bake its arc to drawover.
+          </p>
+        ) : (
+          <>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
+              {tracks.map((t) => {
+                const count = Object.keys(t.points).length;
+                return (
+                  <div
+                    key={t.id}
+                    className={`track-row ${t.id === activeTrackId ? 'active' : ''}`}
+                    onClick={() => onSelectTrack(t.id)}
+                  >
+                    <span className="track-dot" style={{ backgroundColor: t.color }} />
+                    <span className="track-name">
+                      {t.name} ({count}f)
+                    </span>
+                    <button
+                      className="mini-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleTrackVisible(t.id);
+                      }}
+                      title={t.visible ? 'Hide track' : 'Show track'}
+                    >
+                      {t.visible ? <Eye size={11} /> : <EyeOff size={11} />}
+                    </button>
+                    <button
+                      className="mini-btn danger"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteTrack(t.id);
+                      }}
+                      title="Delete track"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="toggle-row">
+              <span>Velocity Color (Slow→Fast)</span>
+              <button
+                className={`toggle-pill ${trackVelocityColor ? 'on' : ''}`}
+                onClick={onToggleTrackVelocityColor}
+              >
+                {trackVelocityColor ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            <div className="btn-grid-2">
+              <button
+                className="btn btn-sm btn-accent"
+                disabled={!canAutoTrack || Boolean(trackProgress)}
+                onClick={onAutoTrackForward}
+                title="Automatically track this point forward across the IN–OUT cut"
+              >
+                <Sparkles size={12} />
+                <span>{trackProgress || 'Auto-Track'}</span>
+              </button>
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={activePointCount === 0}
+                onClick={onBakeTrackToDrawover}
+                title="Bake this motion trajectory & spacing dots into the drawover layer"
+              >
+                <span>Bake to Layer</span>
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* NLE Cut & Clip Export (FrameLab Studio merge) */}
+      <section className="panel-section">
+        <div className="section-title">
+          <Film size={14} color="#f59e0b" />
+          <span>NLE Clip Export ({cutFrameCount}f)</span>
+        </div>
+
+        <div className="control-row">
+          <div className="control-header">
+            <span>Export FPS</span>
+            <span>{clipExportFps} fps</span>
+          </div>
+          <div className="preset-pills">
+            {[8, 12, 15, 24].map((fps) => (
+              <button
+                key={fps}
+                className={`pill ${clipExportFps === fps ? 'active' : ''}`}
+                onClick={() => onClipExportFpsChange(fps)}
+              >
+                {fps}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {clipExportProgress && (
+          <div style={{ fontSize: 11, color: '#fbbf24', marginBottom: 6 }}>{clipExportProgress}</div>
+        )}
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <button
+            className="btn btn-sm btn-primary"
+            style={{ justifyContent: 'center' }}
+            disabled={!hasFrames || Boolean(clipExportProgress)}
+            onClick={onExportAnimatedGif}
+          >
+            <Download size={12} />
+            <span>Export Cut as Animated .GIF</span>
+          </button>
+          <button
+            className="btn btn-sm btn-accent"
+            style={{ justifyContent: 'center' }}
+            disabled={!hasFrames || Boolean(clipExportProgress)}
+            onClick={onExportVideoCut}
+          >
+            <Download size={12} />
+            <span>Export Video Cut (.MP4 / .WebM)</span>
+          </button>
+          <button
+            className="btn btn-sm btn-ghost"
+            style={{ justifyContent: 'center' }}
+            disabled={!hasFrames || Boolean(clipExportProgress)}
+            onClick={onExportContactSheet}
+          >
+            <Download size={12} />
+            <span>Export Contact Sheet (.PNG)</span>
+          </button>
+        </div>
+      </section>
+
       {/* Opacity Section */}
       <section className="panel-section">
         <div className="section-title">

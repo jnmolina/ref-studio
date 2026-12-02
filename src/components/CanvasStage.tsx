@@ -5,6 +5,7 @@ import {
   DrawElement,
   DrawTool,
   GridSettings,
+  MotionTrack,
   MoveTarget,
   OnionSkinSettings,
   Point,
@@ -47,6 +48,11 @@ interface CanvasStageProps {
   isLiked: boolean;
   onThumbsUp: () => void;
   onThumbsDown: () => void;
+  allFrames: RefImage[];
+  tracks: MotionTrack[];
+  activeTrackId: string | null;
+  trackVelocityColor: boolean;
+  onPlaceTrackPoint: (ptNorm: Point) => void;
 }
 
 const QUICK_THEMES = [
@@ -146,6 +152,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   isLiked,
   onThumbsUp,
   onThumbsDown,
+  allFrames,
+  tracks,
+  activeTrackId,
+  trackVelocityColor,
+  onPlaceTrackPoint,
 }) => {
   const [draftElement, setDraftElement] = useState<DrawElement | null>(null);
   const [isPanning, setIsPanning] = useState(false);
@@ -219,6 +230,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     if (activeTool === 'crop') {
       setCropDragStart(pt);
       setCropDragEnd(pt);
+      return;
+    }
+
+    if (activeTool === 'track' && stageRef.current) {
+      const w = Math.max(1, stageRef.current.clientWidth);
+      const h = Math.max(1, stageRef.current.clientHeight);
+      onPlaceTrackPoint({
+        x: Math.max(0, Math.min(1, pt.x / w)),
+        y: Math.max(0, Math.min(1, pt.y / h)),
+      });
       return;
     }
 
@@ -512,6 +533,93 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             className="drawover-canvas"
             style={{ opacity: drawOpacity }}
           />
+
+          {/* Kinovea-Style Motion Tracker Trajectory Overlay */}
+          {tracks.some((t) => t.visible && Object.keys(t.points).length > 0) && (
+            <svg className="tracker-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+              {tracks.map((track) => {
+                if (!track.visible) return null;
+                const orderedPts = allFrames
+                  .map((f, idx) => ({ frameId: f.id, idx, pt: track.points[f.id] }))
+                  .filter((x) => Boolean(x.pt));
+                if (orderedPts.length === 0) return null;
+
+                return (
+                  <g key={track.id}>
+                    {/* Trajectory segments */}
+                    {orderedPts.slice(1).map((curr, i) => {
+                      const prev = orderedPts[i];
+                      const dx = (curr.pt.x - prev.pt.x) * 1000;
+                      const dy = (curr.pt.y - prev.pt.y) * 1000;
+                      const speed = Math.hypot(dx, dy);
+                      const segColor = trackVelocityColor
+                        ? speed < 14
+                          ? '#38bdf8'
+                          : speed < 36
+                          ? '#f59e0b'
+                          : '#f43f5e'
+                        : track.color;
+                      return (
+                        <line
+                          key={`${track.id}-seg-${i}`}
+                          x1={prev.pt.x * 1000}
+                          y1={prev.pt.y * 1000}
+                          x2={curr.pt.x * 1000}
+                          y2={curr.pt.y * 1000}
+                          stroke={segColor}
+                          strokeWidth={track.id === activeTrackId ? 3 : 2}
+                          strokeLinecap="round"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      );
+                    })}
+
+                    {/* Spacing dots & active crosshair */}
+                    {orderedPts.map((item) => {
+                      const isCur = currentImage && item.frameId === currentImage.id;
+                      const cx = item.pt.x * 1000;
+                      const cy = item.pt.y * 1000;
+                      return (
+                        <g key={`${track.id}-pt-${item.frameId}`}>
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={isCur ? 7 : 3.2}
+                            fill={isCur ? '#ffffff' : track.color}
+                            stroke={track.color}
+                            strokeWidth={isCur ? 2.5 : 1}
+                            vectorEffect="non-scaling-stroke"
+                          />
+                          {isCur && (
+                            <>
+                              <line
+                                x1={cx - 14}
+                                y1={cy}
+                                x2={cx + 14}
+                                y2={cy}
+                                stroke={track.color}
+                                strokeWidth={1.8}
+                                vectorEffect="non-scaling-stroke"
+                              />
+                              <line
+                                x1={cx}
+                                y1={cy - 14}
+                                x2={cx}
+                                y2={cy + 14}
+                                stroke={track.color}
+                                strokeWidth={1.8}
+                                vectorEffect="non-scaling-stroke"
+                              />
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              })}
+            </svg>
+          )}
 
           {/* Interactive Crop Selection Box */}
           {activeTool === 'crop' && cropDragStart && cropDragEnd && (

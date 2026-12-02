@@ -8,8 +8,10 @@ import {
   Star,
   SkipBack,
   SkipForward,
+  Scissors,
+  Repeat,
 } from 'lucide-react';
-import { DrawElement, RefImage } from '../types';
+import { DrawElement, MotionTrack, RefImage } from '../types';
 import { getProxiedUrl } from '../utils/exportUtils';
 
 interface TimelineBarProps {
@@ -17,6 +19,7 @@ interface TimelineBarProps {
   currentIndex: number;
   onSelectIndex: (idx: number) => void;
   drawingsByFrame: Record<string, DrawElement[]>;
+  tracks: MotionTrack[];
   motionFps: number | null;
   onMotionFpsChange: (fps: number | null) => void;
   onUnpackGif: (replaceTimeline: boolean) => void;
@@ -27,6 +30,15 @@ interface TimelineBarProps {
   onToggleExtremesOnly: () => void;
   onFlipExtreme: (dir: -1 | 1) => void;
   onStepFrame: (dir: -1 | 1) => void;
+  // NLE Cut Range (FrameLab Studio merge)
+  inIndex: number;
+  outIndex: number;
+  loopCut: boolean;
+  onSetInAtPlayhead: () => void;
+  onSetOutAtPlayhead: () => void;
+  onResetCut: () => void;
+  onToggleLoopCut: () => void;
+  onSliceToCut: () => void;
 }
 
 const FPS_OPTIONS = [8, 12, 24];
@@ -36,6 +48,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
   currentIndex,
   onSelectIndex,
   drawingsByFrame,
+  tracks,
   motionFps,
   onMotionFpsChange,
   onUnpackGif,
@@ -46,6 +59,14 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
   onToggleExtremesOnly,
   onFlipExtreme,
   onStepFrame,
+  inIndex,
+  outIndex,
+  loopCut,
+  onSetInAtPlayhead,
+  onSetOutAtPlayhead,
+  onResetCut,
+  onToggleLoopCut,
+  onSliceToCut,
 }) => {
   const currentImage = images[currentIndex];
   const isAnimatedGif =
@@ -55,12 +76,14 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
 
   const extremeCount = images.filter((img) => extremeIds[img.id]).length;
   const isCurrentExtreme = currentImage ? Boolean(extremeIds[currentImage.id]) : false;
+  const hasCustomCut = images.length > 1 && (inIndex > 0 || outIndex < images.length - 1);
+  const cutCount = images.length > 0 ? Math.max(1, outIndex - inIndex + 1) : 0;
 
   return (
     <footer className="timeline-bar">
       <div className="timeline-meta">
         <Film size={14} />
-        <span>Motion Study Timeline</span>
+        <span>NLE &amp; Motion Study</span>
 
         {images.length > 0 && (
           <div className="timeline-step-controls">
@@ -81,10 +104,54 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
 
             <span className="tl-sep" />
 
+            {/* NLE IN / OUT Trim Controls */}
+            <button
+              className="pill"
+              style={{ borderColor: 'rgba(56, 189, 248, 0.5)', color: '#7dd3fc' }}
+              onClick={onSetInAtPlayhead}
+              title="Set Clip IN point at playhead (I)"
+            >
+              [ In F{inIndex + 1}
+            </button>
+            <button
+              className="pill"
+              style={{ borderColor: 'rgba(245, 158, 11, 0.5)', color: '#fcd34d' }}
+              onClick={onSetOutAtPlayhead}
+              title="Set Clip OUT point at playhead (O)"
+            >
+              Out F{outIndex + 1} ]
+            </button>
+            <button
+              className={`pill ${loopCut ? 'active' : ''}`}
+              onClick={onToggleLoopCut}
+              title="Loop playback strictly between IN and OUT"
+            >
+              <Repeat size={9} style={{ marginRight: 3 }} />
+              Cut ({cutCount}f)
+            </button>
+            {hasCustomCut && (
+              <>
+                <button
+                  className="pill"
+                  onClick={onSliceToCut}
+                  title="Trim timeline permanently to IN–OUT range"
+                >
+                  <Scissors size={9} style={{ marginRight: 3 }} />
+                  Slice
+                </button>
+                <button className="pill" onClick={onResetCut} title="Reset IN/OUT range">
+                  Reset
+                </button>
+              </>
+            )}
+
+            <span className="tl-sep" />
+
+            {/* Extreme Keyframes */}
             <button
               className={`pill ${isCurrentExtreme ? 'extreme-active' : ''}`}
               onClick={() => currentImage && onToggleExtreme(currentImage.id)}
-              title="Mark/Unmark current frame as Extreme Keyframe (K) — or right-click any thumbnail"
+              title="Mark/Unmark current frame as Extreme Keyframe (K)"
             >
               <Star size={10} fill={isCurrentExtreme ? 'currentColor' : 'none'} style={{ marginRight: 3 }} />
               Extreme
@@ -113,7 +180,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
               disabled={extremeCount === 0}
               title="Skip non-extreme frames during stepping, onion skinning, and loop playback"
             >
-              Extremes Only ({extremeCount})
+              Extremes ({extremeCount})
             </button>
 
             <span className="tl-sep" />
@@ -134,7 +201,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
                   key={fps}
                   className="pill"
                   onClick={() => onMotionFpsChange(fps)}
-                  title={`Play timeline at ${fps} fps`}
+                  title={`Play cut at ${fps} fps`}
                 >
                   <Play size={9} style={{ marginRight: 2 }} />
                   {fps}
@@ -156,7 +223,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
         )}
 
         <span className="frame-counter">
-          {images.length > 0 ? `Frame ${currentIndex + 1} / ${images.length}` : '0 frames'}
+          {images.length > 0 ? `F${currentIndex + 1} / ${images.length}` : '0 frames'}
         </span>
       </div>
 
@@ -176,15 +243,19 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
           <div className="keyframe-strip">
             {images.map((img, idx) => {
               const hasDraw = (drawingsByFrame[img.id]?.length || 0) > 0;
+              const hasTrack = tracks.some((t) => t.visible && Boolean(t.points[img.id]));
               const isExtreme = Boolean(extremeIds[img.id]);
-              const isDimmed = extremesOnly && !isExtreme;
+              const outsideCut = idx < inIndex || idx > outIndex;
+              const isDimmed = (extremesOnly && !isExtreme) || outsideCut;
 
               return (
                 <button
                   key={img.id}
                   className={`keyframe-node ${idx === currentIndex ? 'active' : ''} ${
                     isExtreme ? 'extreme' : ''
-                  } ${isDimmed ? 'dimmed' : ''}`}
+                  } ${isDimmed ? 'dimmed' : ''} ${idx === inIndex && hasCustomCut ? 'cut-in' : ''} ${
+                    idx === outIndex && hasCustomCut ? 'cut-out' : ''
+                  }`}
                   onClick={(e) => {
                     if (e.shiftKey) {
                       onToggleExtreme(img.id);
@@ -202,6 +273,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
                   <span className="kf-label">F{idx + 1}</span>
                   {isExtreme && <span className="kf-extreme-star" title="Extreme Keyframe">★</span>}
                   {hasDraw && <span className="kf-drawn-dot" title="Has drawover" />}
+                  {hasTrack && <span className="kf-track-dot" title="Has tracked motion point" />}
                 </button>
               );
             })}

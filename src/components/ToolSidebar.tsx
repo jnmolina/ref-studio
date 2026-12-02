@@ -8,6 +8,7 @@ import {
   Square,
   Circle,
   Crop,
+  Crosshair,
   Undo2,
   Trash2,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ const TOOLS: { id: DrawTool; icon: React.ReactNode; label: string }[] = [
   { id: 'rect', icon: <Square size={17} />, label: 'Rectangle (R)' },
   { id: 'circle', icon: <Circle size={17} />, label: 'Circle / Ellipse (C)' },
   { id: 'crop', icon: <Crop size={17} />, label: 'Interactive Crop' },
+  { id: 'track', icon: <Crosshair size={17} />, label: 'Motion Tracker Point (T)' },
 ];
 
 export const ToolSidebar: React.FC<ToolSidebarProps> = ({

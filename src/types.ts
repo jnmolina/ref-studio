@@ -18,7 +18,8 @@ export type DrawTool =
   | 'arrow'
   | 'rect'
   | 'circle'
-  | 'crop';
+  | 'crop'
+  | 'track';
 
 export interface Point {
   x: number;
@@ -27,10 +28,18 @@ export interface Point {
 
 export interface DrawElement {
   id: string;
-  tool: Exclude<DrawTool, 'pan' | 'crop'>;
+  tool: Exclude<DrawTool, 'pan' | 'crop' | 'track'>;
   color: string;
   size: number;
   points: Point[];
+}
+
+export interface MotionTrack {
+  id: string;
+  name: string;
+  color: string;
+  points: Record<string, Point>; // frameId -> normalized (0..1) x, y relative to stage
+  visible: boolean;
 }
 
 export interface GridSettings {
