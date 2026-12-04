@@ -4,7 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Play,
-  Square,
+  Pause,
   Star,
   SkipBack,
   SkipForward,
@@ -21,7 +21,12 @@ interface TimelineBarProps {
   drawingsByFrame: Record<string, DrawElement[]>;
   tracks: MotionTrack[];
   motionFps: number | null;
+  preferredMotionFps: number;
+  motionSpeed: number;
   onMotionFpsChange: (fps: number | null) => void;
+  onPreferredMotionFpsChange: (fps: number) => void;
+  onMotionSpeedChange: (speed: number) => void;
+  onToggleTimelinePlay: () => void;
   onUnpackGif: (replaceTimeline: boolean) => void;
   gifExtractProgress: string | null;
   extremeIds: Record<string, boolean>;
@@ -50,7 +55,12 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
   drawingsByFrame,
   tracks,
   motionFps,
+  preferredMotionFps,
+  motionSpeed,
   onMotionFpsChange,
+  onPreferredMotionFpsChange,
+  onMotionSpeedChange,
+  onToggleTimelinePlay,
   onUnpackGif,
   gifExtractProgress,
   extremeIds,
@@ -88,6 +98,16 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
         {images.length > 0 && (
           <div className="timeline-step-controls">
             <button
+              className={`btn btn-sm ${motionFps ? 'btn-accent' : 'btn-primary'}`}
+              style={{ padding: '3px 9px', gap: 4 }}
+              onClick={onToggleTimelinePlay}
+              title="Play / Pause NLE Timeline (Space in Video/GIF mode)"
+            >
+              {motionFps ? <Pause size={11} /> : <Play size={11} />}
+              <span>{motionFps ? 'Pause' : 'Play'}</span>
+            </button>
+
+            <button
               className="mini-btn"
               onClick={() => onStepFrame(-1)}
               title="Previous Frame (Left Arrow)"
@@ -101,6 +121,37 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
             >
               <ChevronRight size={13} />
             </button>
+
+            <select
+              className="search-filter-select"
+              style={{ padding: '2px 5px', fontSize: 11 }}
+              value={preferredMotionFps}
+              onChange={(e) => {
+                const nextFps = Number(e.target.value);
+                onPreferredMotionFpsChange(nextFps);
+                if (motionFps) onMotionFpsChange(nextFps);
+              }}
+              title="Playback FPS"
+            >
+              {FPS_OPTIONS.map((fps) => (
+                <option key={fps} value={fps}>
+                  {fps} fps
+                </option>
+              ))}
+            </select>
+
+            <select
+              className="search-filter-select"
+              style={{ padding: '2px 5px', fontSize: 11 }}
+              value={motionSpeed}
+              onChange={(e) => onMotionSpeedChange(Number(e.target.value))}
+              title="Playback Speed"
+            >
+              <option value={0.25}>0.25x</option>
+              <option value={0.5}>0.5x</option>
+              <option value={1}>1.0x</option>
+              <option value={1.5}>1.5x</option>
+            </select>
 
             <span className="tl-sep" />
 
@@ -182,32 +233,6 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
             >
               Extremes ({extremeCount})
             </button>
-
-            <span className="tl-sep" />
-
-            <span className="fps-label">Loop:</span>
-            {motionFps ? (
-              <button
-                className="pill active"
-                onClick={() => onMotionFpsChange(null)}
-                title="Stop motion loop"
-              >
-                <Square size={9} style={{ marginRight: 3 }} />
-                {motionFps} fps
-              </button>
-            ) : (
-              FPS_OPTIONS.map((fps) => (
-                <button
-                  key={fps}
-                  className="pill"
-                  onClick={() => onMotionFpsChange(fps)}
-                  title={`Play cut at ${fps} fps`}
-                >
-                  <Play size={9} style={{ marginRight: 2 }} />
-                  {fps}
-                </button>
-              ))
-            )}
 
             {isAnimatedGif && (
               <button

@@ -52,7 +52,8 @@ export async function resolveVideoSource(rawUrl: string): Promise<{
 }
 
 /**
- * Extracts frames from a video source (proxied URL or local objectURL) in memory.
+ * Extracts frames from a video source (proxied URL, bridge URL, or local objectURL) in memory.
+ * Downloads remote/bridge URLs into a local Blob first so browser seeking is 100% byte-range accurate.
  */
 export async function extractVideoFrames(
   videoSrc: string,
@@ -63,117 +64,140 @@ export async function extractVideoFrames(
   const fps = options.fps ?? 8;
   const maxFrames = options.maxFrames ?? 60;
 
+  let effectiveSrc = videoSrc;
+  let ownedBlobUrl: string | null = null;
+  if (!videoSrc.startsWith('blob:') && !videoSrc.startsWith('data:')) {
+    const resp = await fetch(videoSrc);
+    if (!resp.ok) {
+      throw new Error(`Could not load video stream (HTTP ${resp.status}).`);
+    }
+    const vidBlob = await resp.blob();
+    ownedBlobUrl = URL.createObjectURL(vidBlob);
+    effectiveSrc = ownedBlobUrl;
+  }
+
   const video = document.createElement('video');
   video.crossOrigin = 'anonymous';
   video.muted = true;
   video.playsInline = true;
   video.preload = 'auto';
-  video.src = videoSrc;
+  video.src = effectiveSrc;
 
-  await new Promise<void>((resolve, reject) => {
-    const onLoaded = () => {
-      cleanup();
-      resolve();
-    };
-    const onErr = () => {
-      cleanup();
-      reject(new Error('Browser could not decode this video format or stream.'));
-    };
-    const cleanup = () => {
-      video.removeEventListener('loadedmetadata', onLoaded);
-      video.removeEventListener('error', onErr);
-    };
-    video.addEventListener('loadedmetadata', onLoaded);
-    video.addEventListener('error', onErr);
-  });
-
-  let duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-  if (!Number.isFinite(video.duration) || duration === 0) {
-    // Chromium MediaRecorder WebM blobs often report Infinity duration until seeked
-    await new Promise<void>((resolve) => {
-      const onDur = () => {
-        if (Number.isFinite(video.duration) && video.duration > 0) {
-          video.removeEventListener('durationchange', onDur);
-          video.removeEventListener('timeupdate', onDur);
-          resolve();
-        }
-      };
-      video.addEventListener('durationchange', onDur);
-      video.addEventListener('timeupdate', onDur);
-      video.currentTime = 1e101;
-      setTimeout(resolve, 1500);
-    });
-    video.currentTime = 0;
-    duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-  }
-
-  if (duration === 0 || video.videoWidth === 0 || video.videoHeight === 0) {
-    throw new Error('Video has invalid duration or dimensions.');
-  }
-
-  // Compute sample timestamps within optional [startSec, endSec] range
-  const rangeStart = Math.max(0, Math.min(duration - 0.05, options.startSec ?? 0));
-  const rangeEnd =
-    options.endSec !== undefined && options.endSec > rangeStart
-      ? Math.min(duration, options.endSec)
-      : duration;
-  const span = Math.max(0.1, rangeEnd - rangeStart);
-
-  const rawCount = Math.max(1, Math.floor(span * fps));
-  const totalFrames = Math.min(maxFrames, rawCount);
-  const step = totalFrames > 1 ? span / totalFrames : 0;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D context unavailable');
-
-  const frames: RefImage[] = [];
-  const batchId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-
-  for (let i = 0; i < totalFrames; i++) {
-    const t = Math.min(rangeEnd - 0.02, rangeStart + i * step);
+  try {
     await new Promise<void>((resolve, reject) => {
-      const onSeeked = () => {
-        video.removeEventListener('seeked', onSeeked);
-        video.removeEventListener('error', onErr);
+      const onLoaded = () => {
+        cleanup();
         resolve();
       };
       const onErr = () => {
-        video.removeEventListener('seeked', onSeeked);
-        video.removeEventListener('error', onErr);
-        reject(new Error('Failed seeking video frame'));
+        cleanup();
+        reject(new Error('Browser could not decode this video format or stream.'));
       };
-      video.addEventListener('seeked', onSeeked);
+      const cleanup = () => {
+        video.removeEventListener('loadeddata', onLoaded);
+        video.removeEventListener('error', onErr);
+      };
+      video.addEventListener('loadeddata', onLoaded);
       video.addEventListener('error', onErr);
-      video.currentTime = Math.max(0, t);
+      video.load();
     });
 
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', 0.92)
-    );
-
-    if (blob) {
-      const blobUrl = URL.createObjectURL(blob);
-      frames.push({
-        id: `vid-${batchId}-f${i + 1}`,
-        url: blobUrl,
-        pageUrl,
-        thumbnail: blobUrl,
-        title: `${title} — ${t.toFixed(2)}s (F${i + 1}/${totalFrames})`,
-        width: canvas.width,
-        height: canvas.height,
-        source: 'video-frame',
-        addedAt: Date.now(),
+    let duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    if (!Number.isFinite(video.duration) || duration === 0) {
+      await new Promise<void>((resolve) => {
+        const onDur = () => {
+          if (Number.isFinite(video.duration) && video.duration > 0) {
+            video.removeEventListener('durationchange', onDur);
+            video.removeEventListener('timeupdate', onDur);
+            resolve();
+          }
+        };
+        video.addEventListener('durationchange', onDur);
+        video.addEventListener('timeupdate', onDur);
+        video.currentTime = 1e101;
+        setTimeout(resolve, 1500);
       });
+      video.currentTime = 0;
+      duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
     }
 
-    options.onProgress?.(i + 1, totalFrames);
-  }
+    if (duration === 0 || video.videoWidth === 0 || video.videoHeight === 0) {
+      throw new Error('Video has invalid duration or dimensions.');
+    }
 
-  return frames;
+    const rangeStart = Math.max(0, Math.min(duration - 0.05, options.startSec ?? 0));
+    const rangeEnd =
+      options.endSec !== undefined && options.endSec > rangeStart
+        ? Math.min(duration, options.endSec)
+        : duration;
+    const span = Math.max(0.1, rangeEnd - rangeStart);
+
+    const rawCount = Math.max(1, Math.floor(span * fps));
+    const totalFrames = Math.min(maxFrames, rawCount);
+    const step = totalFrames > 1 ? span / totalFrames : 0;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+    const frames: RefImage[] = [];
+    const batchId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    for (let i = 0; i < totalFrames; i++) {
+      const t = Math.min(rangeEnd - 0.02, rangeStart + i * step);
+      await new Promise<void>((resolve) => {
+        let doneFlag = false;
+        const finish = () => {
+          if (doneFlag) return;
+          doneFlag = true;
+          video.removeEventListener('seeked', onSeeked);
+          video.removeEventListener('error', finish);
+          resolve();
+        };
+        const onSeeked = () => {
+          if (typeof (video as any).requestVideoFrameCallback === 'function') {
+            (video as any).requestVideoFrameCallback(() => finish());
+            setTimeout(finish, 70);
+          } else {
+            setTimeout(finish, 25);
+          }
+        };
+        video.addEventListener('seeked', onSeeked);
+        video.addEventListener('error', finish);
+        video.currentTime = Math.max(0, t);
+        setTimeout(finish, 500);
+      });
+
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', 0.92)
+      );
+
+      if (blob) {
+        const blobUrl = URL.createObjectURL(blob);
+        frames.push({
+          id: `vid-${batchId}-f${i + 1}`,
+          url: blobUrl,
+          pageUrl,
+          thumbnail: blobUrl,
+          title: `${title} — ${t.toFixed(2)}s (F${i + 1}/${totalFrames})`,
+          width: canvas.width,
+          height: canvas.height,
+          source: 'video-frame',
+          addedAt: Date.now(),
+        });
+      }
+
+      options.onProgress?.(i + 1, totalFrames);
+    }
+
+    return frames;
+  } finally {
+    video.src = '';
+    if (ownedBlobUrl) URL.revokeObjectURL(ownedBlobUrl);
+  }
 }
 
 export interface ScreenRecorderHandle {

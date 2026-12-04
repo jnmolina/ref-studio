@@ -136,6 +136,8 @@ export function App() {
   const [pendingSearchTerm, setPendingSearchTerm] = useState<string | null>(null);
   const [gifExtractProgress, setGifExtractProgress] = useState<string | null>(null);
   const [motionFps, setMotionFps] = useState<number | null>(null);
+  const [preferredMotionFps, setPreferredMotionFps] = useState<number>(12);
+  const [motionSpeed, setMotionSpeed] = useState<number>(1);
   const [extremeIds, setExtremeIds] = useState<Record<string, boolean>>({});
   const [extremesOnly, setExtremesOnly] = useState(false);
 
@@ -537,11 +539,12 @@ export function App() {
     return () => clearInterval(timer);
   }, [isPlaying, images.length, intervalSec]);
 
-  // High-speed motion study loop (8 / 12 / 24 fps) — respects NLE IN/OUT cut range
+  // High-speed motion study loop (8 / 12 / 24 fps × speed) — respects NLE IN/OUT cut range
   useEffect(() => {
     if (!motionFps || images.length <= 1) return;
     const minIdx = loopCut ? Math.max(0, Math.min(inIndex, images.length - 1)) : 0;
     const maxIdx = loopCut ? Math.max(minIdx, Math.min(outIndex, images.length - 1)) : images.length - 1;
+    const effectiveMs = Math.max(16, Math.round(1000 / (motionFps * motionSpeed)));
 
     const timer = setInterval(() => {
       setCurrentIndex((idx) => {
@@ -553,9 +556,22 @@ export function App() {
         }
         return idx >= maxIdx || idx < minIdx ? minIdx : idx + 1;
       });
-    }, Math.round(1000 / motionFps));
+    }, effectiveMs);
     return () => clearInterval(timer);
-  }, [motionFps, images.length, extremesOnly, extremeIndices, loopCut, inIndex, outIndex]);
+  }, [motionFps, motionSpeed, images.length, extremesOnly, extremeIndices, loopCut, inIndex, outIndex]);
+
+  const isMotionStudyMode =
+    images.length > 1 &&
+    (images[0]?.source === 'video-frame' || images[0]?.source === 'gif-frame');
+
+  const handleToggleTimelinePlay = useCallback(() => {
+    if (motionFps) {
+      setMotionFps(null);
+    } else {
+      setIsPlaying(false);
+      setMotionFps(preferredMotionFps);
+    }
+  }, [motionFps, preferredMotionFps]);
 
   const handleIntervalChange = (sec: number) => {
     setIntervalSec(sec);
@@ -597,7 +613,11 @@ export function App() {
 
       if (e.code === 'Space') {
         e.preventDefault();
-        setIsPlaying((p) => !p);
+        if (isMotionStudyMode) {
+          handleToggleTimelinePlay();
+        } else {
+          setIsPlaying((p) => !p);
+        }
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
         handleNext();
@@ -631,7 +651,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleNext, handlePrev, handleUndo, currentImage, toggleExtreme, flipExtreme]);
+  }, [handleNext, handlePrev, handleUndo, currentImage, toggleExtreme, flipExtreme, isMotionStudyMode, handleToggleTimelinePlay, currentIndex, inIndex, outIndex, images.length]);
 
   const handleExportOriginal = async () => {
     if (!currentImage) return;
@@ -812,10 +832,14 @@ export function App() {
 
   const applyVideoFrames = (frames: RefImage[], replaceTimeline: boolean) => {
     setIsPlaying(false);
+    const playFps = videoFps === 24 ? 24 : videoFps === 12 ? 12 : 8;
+    setPreferredMotionFps(playFps);
     setMotionFps(null);
     if (replaceTimeline) {
       setImages(frames);
       setCurrentIndex(0);
+      setInIndex(0);
+      setOutIndex(Math.max(0, frames.length - 1));
       setDrawingsByFrame({});
       setFrameOffsets({});
       setExtremeIds({});
@@ -1344,10 +1368,15 @@ export function App() {
         drawingsByFrame={drawingsByFrame}
         tracks={tracks}
         motionFps={motionFps}
+        preferredMotionFps={preferredMotionFps}
+        motionSpeed={motionSpeed}
         onMotionFpsChange={(fps) => {
           if (fps) setIsPlaying(false);
           setMotionFps(fps);
         }}
+        onPreferredMotionFpsChange={setPreferredMotionFps}
+        onMotionSpeedChange={setMotionSpeed}
+        onToggleTimelinePlay={handleToggleTimelinePlay}
         onUnpackGif={handleUnpackGif}
         gifExtractProgress={gifExtractProgress}
         extremeIds={extremeIds}
